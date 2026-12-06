@@ -383,3 +383,60 @@ if TEST_RECORDS="$fallback_records" run_migrate "$fallback_home" "$test_root" --
   fail "fallback leaves nothing pending after clearing stale receipts" "$(cat "$test_tmp/fallback-pending.out")"
 fi
 pass "migration runner falls back to plain markers when it cannot record"
+
+# 6. Provision per-user records directory at login so standalone reruns keep tracking.
+login_dropin="$ROOT/etc/systemd/system/user-runtime-dir@.service.d/10-omarchy-migration-records.conf"
+[[ -f $login_dropin ]] || fail "user-runtime-dir drop-in exists"
+login_script=$(sed -n "s|^ExecStartPost=-/bin/sh -c '\\(.*\\)' _ %i$|\\1|p" "$login_dropin")
+[[ -n $login_script ]] || fail "parsed ExecStartPost shell snippet from user-runtime-dir drop-in"
+
+run_login_provision() {
+  local records_root=$1 uid_arg=$2 patched
+  patched=${login_script//\/var\/lib\/omarchy\/migration-records/$records_root}
+  patched=${patched//-o \"\$1\" /}
+  patched=${patched//\/usr\/bin\/install/install}
+  /bin/sh -c "$patched" _ "$uid_arg"
+}
+
+login_root="$test_tmp/login-records-root"
+for skipped_uid in "" "../bad" "0" "957" "60000" "65534"; do
+  run_login_provision "$login_root" "$skipped_uid"
+  [[ ! -e $login_root ]] || fail "login drop-in skips non-regular UID '$skipped_uid'"
+done
+
+login_home="$test_tmp/login-home"
+login_calls="$test_tmp/login-calls"
+login_receipts="$login_home/.local/state/omarchy/migrations-receipts/$default_machine_id"
+mkdir -p "$login_home"
+
+run_login_provision "$login_root" "1000"
+[[ -d $login_root/1000 ]] || fail "login drop-in creates records directory for regular UID"
+
+# Standalone run (no update lock, no sudo) writes records and receipts.
+TEST_CALLS="$login_calls" TEST_RECORDS="$login_root/1000" \
+  run_migrate "$login_home" "$test_root" >"$test_tmp/login-initial.out"
+for name in 100-first.sh 200-second.sh; do
+  [[ -f $login_root/1000/$name ]] || fail "standalone run writes root record for $name after login provisioning"
+  [[ -f $login_receipts/$name ]] || fail "standalone run writes receipt for $name after login provisioning"
+done
+
+# Full root restore removes the records tree; next login reprovisions it so a
+# standalone replay keeps receipts for a second restore too.
+rm -rf "$login_root"
+run_login_provision "$login_root" "1000"
+TEST_CALLS="$login_calls" TEST_RECORDS="$login_root/1000" \
+  run_migrate "$login_home" "$test_root" >"$test_tmp/login-replay.out"
+[[ $(cat "$login_calls") == $'first\nsecond\nfirst\nsecond' ]] ||
+  fail "standalone replay reruns rolled-back migrations" "$(cat "$login_calls")"
+for name in 100-first.sh 200-second.sh; do
+  [[ -f $login_root/1000/$name ]] || fail "standalone replay rewrites root record for $name"
+  [[ -f $login_receipts/$name ]] || fail "standalone replay retains receipt for $name"
+done
+
+rm "$login_root/1000/200-second.sh"
+if ! TEST_RECORDS="$login_root/1000" run_migrate "$login_home" "$test_root" --pending >"$test_tmp/login-second-restore.out"; then
+  fail "second restore is still detected after standalone replay"
+fi
+[[ $(cat "$test_tmp/login-second-restore.out") == "200-second.sh" ]] ||
+  fail "second restore lists rolled-back migration as pending" "$(cat "$test_tmp/login-second-restore.out")"
+pass "login drop-in provisions records directory so standalone runs keep rollback tracking"

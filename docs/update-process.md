@@ -27,7 +27,7 @@ The design goal is:
 | `~/.local/state/omarchy/current/` | user | Generated active theme, selected theme name, and current background symlink. |
 | `~/.local/state/omarchy/migrations/` | user | Per-user migration markers. |
 | `~/.local/state/omarchy/migrations-receipts/<machine-id>/` | user | Per-user receipts: a root record was written for this migration on this machine. |
-| `/var/lib/omarchy/migration-records/<uid>/` | user | Root records of completed migrations, on the root filesystem so a snapshot restore takes them back. Created with `sudo -n` by a migration run that inherited the update lock. |
+| `/var/lib/omarchy/migration-records/<uid>/` | user | Root records of completed migrations, on the root filesystem so a snapshot restore takes them back. Created at login by `user-runtime-dir@.service.d/10-omarchy-migration-records.conf`, and on demand with `sudo -n` by a migration run that inherited the update lock. |
 | `~/.local/state/omarchy/reboot-required` | user | Optional reboot marker checked by `omarchy-update-restart`. |
 | `~/.local/state/omarchy/restart-*-required` | user | Optional service/app restart markers checked by `omarchy-update-restart`. The shell needs no marker: it is restarted unconditionally after every update. |
 
